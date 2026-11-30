@@ -18,9 +18,10 @@ const runtimesJSON = `{"runtimes":[
   "supportedDeviceTypes":[{"identifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro","name":"iPhone 16 Pro","productFamily":"iPhone"}]},
  {"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-26-5","name":"iOS 26.5","version":"26.5","platform":"iOS","isAvailable":true,
   "supportedDeviceTypes":[
-   {"identifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro","name":"iPhone 16 Pro","productFamily":"iPhone"},
    {"identifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro","name":"iPhone 17 Pro","productFamily":"iPhone"},
    {"identifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max","name":"iPhone 17 Pro Max","productFamily":"iPhone"},
+   {"identifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro","name":"iPhone 16 Pro","productFamily":"iPhone"},
+   {"identifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-11-Pro","name":"iPhone 11 Pro","productFamily":"iPhone"},
    {"identifier":"com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13","name":"iPad Pro 13-inch","productFamily":"iPad"}]},
  {"identifier":"com.apple.CoreSimulator.SimRuntime.watchOS-26-0","name":"watchOS 26.0","version":"26.0","platform":"watchOS","isAvailable":true,"supportedDeviceTypes":[]}
 ]}`
@@ -35,7 +36,8 @@ func TestResolveDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Newest iOS (26.5 beats 18.2 numerically) and its newest Pro, not Pro Max or iPad.
+	// Newest iOS (26.5 beats 18.2 numerically) and its newest Pro by model
+	// number, whatever the list order (Xcode lists newest first; 11 last).
 	if rt != "com.apple.CoreSimulator.SimRuntime.iOS-26-5" || typ != "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro" {
 		t.Fatalf("got %s %s", rt, typ)
 	}

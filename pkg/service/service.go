@@ -220,15 +220,22 @@ func (s *Service) halt(d *device) {
 // reset restarts the emulator, wiping user data when wipe is set. The device
 // takes no new leases until it boots again.
 func (s *Service) reset(d *device, wipe bool) {
+	// Not ready from this moment: a client polling right after asking for a
+	// reset must not see the old boot as ready while it is being stopped.
+	s.Leases.SetBusy(d.name, true)
+	s.set(d, func(st *DeviceStatus) { st.State, st.Since = "resetting", time.Now() })
 	d.ctl.Lock()
 	defer d.ctl.Unlock()
 	s.halt(d)
 	d.mu.Lock()
 	d.wipe = wipe
 	d.mu.Unlock()
-	if wipe {
-		s.set(d, func(st *DeviceStatus) { st.State, st.APK = "resetting", "" })
-	}
+	s.set(d, func(st *DeviceStatus) {
+		st.State = "resetting"
+		if wipe {
+			st.APK = ""
+		}
+	})
 	s.start(d)
 }
 

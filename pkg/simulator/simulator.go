@@ -194,13 +194,20 @@ func resolve(rts []runtime, wantRuntime, wantType string) (rtID, typeID string, 
 		}
 		return "", "", fmt.Errorf("device type %q is not supported by %s", wantType, rt.Name)
 	}
-	// Default: the last iPhone Pro listed, which is the newest. Xcode lists
-	// device types oldest first within a family.
-	for i := len(rt.DeviceTypes) - 1; i >= 0; i-- {
-		t := rt.DeviceTypes[i]
-		if t.Family == "iPhone" && strings.HasSuffix(t.Name, " Pro") {
-			return rt.Identifier, t.Identifier, nil
+	// Default: the newest iPhone Pro, by model number ("iPhone 17 Pro").
+	// List order differs between Xcode versions, so it is not relied on.
+	best, bestN := "", -1
+	for _, t := range rt.DeviceTypes {
+		if t.Family != "iPhone" || !strings.HasSuffix(t.Name, " Pro") {
+			continue
 		}
+		var n int
+		if _, err := fmt.Sscanf(t.Name, "iPhone %d Pro", &n); err == nil && n > bestN {
+			best, bestN = t.Identifier, n
+		}
+	}
+	if best != "" {
+		return rt.Identifier, best, nil
 	}
 	for _, t := range rt.DeviceTypes {
 		if t.Family == "iPhone" {

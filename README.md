@@ -1,12 +1,15 @@
 # emuctl
 
-Android emulators for people and AI agents. emuctl boots and supervises a set
-of emulators, hands them out through a FIFO lease queue, and exposes them over
+Android emulators and iOS simulators for people and AI agents. emuctl boots and
+supervises a set of emulators and simulators, hands them out through a FIFO lease queue, and exposes them over
 an HTTP API, a CLI and an [MCP](https://modelcontextprotocol.io) server.
 
 Use it on one laptop to give your coding agent an emulator it can install
 builds on, tap around in and screenshot. Or run it on a build box and share a
 pool of emulators with your team and CI.
+
+**iOS:** devices with `"platform": "ios"` are Xcode simulators on a macOS
+host (a macOS VM works). See [`docs/ios.md`](docs/ios.md).
 
 **Agents and LLMs:** start at [`llms.txt`](llms.txt) or
 [`docs/`](docs/README.md), which cover usage in short, task-focused pages.

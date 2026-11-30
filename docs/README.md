@@ -14,7 +14,9 @@ Read in this order:
 5. [api.md](api.md): the HTTP API, for scripts in any language.
 6. [operating.md](operating.md): running the server: config, release
    modes, health checks, metrics.
-7. [troubleshooting.md](troubleshooting.md): symptom → cause → fix.
+7. [ios.md](ios.md): iOS simulators: config, installing a .app, shell,
+   what differs from Android.
+8. [troubleshooting.md](troubleshooting.md): symptom → cause → fix.
 
 ## Rules that matter
 
