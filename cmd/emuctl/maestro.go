@@ -25,6 +25,7 @@ type maestroFlags struct {
 	exclude  string
 	timeout  int
 	out      string
+	root     string
 	flowPath string
 }
 
@@ -34,6 +35,7 @@ func (m *maestroFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&m.exclude, "exclude-tags", "", "comma-separated tags to skip")
 	fs.IntVar(&m.timeout, "timeout", 0, "run timeout in seconds (default 900, max 7200)")
 	fs.StringVar(&m.out, "out", "", "directory for the report, screenshots and logs (default: none)")
+	fs.StringVar(&m.root, "root", "", "folder to upload when PATH is inside it, so flows can reach ../subflows (default: PATH's folder)")
 }
 
 func (m *maestroFlags) request(flow string) (client.MaestroRequest, error) {
@@ -62,6 +64,18 @@ func (m *maestroFlags) request(flow string) (client.MaestroRequest, error) {
 // the output and saves artifacts. It returns maestro's exit code.
 func runMaestroOn(ctx context.Context, c *client.Client, lease, path string, m *maestroFlags) (int, error) {
 	tarball, flow, err := client.TarFlows(path)
+	if m.root != "" {
+		rel, rerr := filepath.Rel(m.root, path)
+		if rerr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return 2, fmt.Errorf("-root %s does not contain %s", m.root, path)
+		}
+		var root string
+		tarball, root, err = client.TarFlows(m.root)
+		flow = filepath.ToSlash(rel)
+		if root != "." {
+			return 2, fmt.Errorf("-root must be a folder")
+		}
+	}
 	if err != nil {
 		return 1, err
 	}

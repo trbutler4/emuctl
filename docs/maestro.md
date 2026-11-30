@@ -23,6 +23,7 @@ Maestro's output and exits with Maestro's exit code (124 on timeout).
 | `-include-tags`, `-exclude-tags` | comma-separated tags |
 | `-timeout S` | run timeout, default 900, max 7200 |
 | `-out DIR` | where to unpack the artifacts |
+| `-root DIR` | upload DIR and run PATH inside it, so a flow can use `../subflows` |
 
 From an agent, `emulator_maestro` takes `lease_id` and `flows_path` (plus
 `env`, tags, `timeout_seconds` and `out_dir`). It returns pass or fail and
