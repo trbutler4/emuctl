@@ -12,6 +12,8 @@ Client commands read `EMUCTL_URL` (default `http://127.0.0.1:7600`, or
 | `emuctl devices` | Device, state, adb address, holder, restarts. |
 | `emuctl queue` | Waiting leases in order. |
 | `emuctl run [flags] -- CMD ARGS...` | Lease, set up, run CMD, release. Exit code is CMD's. |
+| `emuctl run [flags] -maestro FLOWS` | Lease, set up, run Maestro flows on the server, release. Exit code is Maestro's. |
+| `emuctl maestro [-e K=V] [-out DIR] [-timeout S] LEASE FLOWS` | Run Maestro flows on the server against a lease you hold. See [maestro.md](maestro.md). |
 | `emuctl acquire [-device NAME] [-note TEXT]` | Lease and hold until Ctrl-C. Prints lease JSON. |
 | `emuctl release LEASE` | End a lease, or leave the queue. |
 | `emuctl shell LEASE CMD...` | `adb shell` on the device, run by the server. Exit code is the command's. |
@@ -36,6 +38,7 @@ Client commands read `EMUCTL_URL` (default `http://127.0.0.1:7600`, or
 | `-apk-key KEY` | Install a stored APK, skipped if the device has it. |
 | `-reset` | Wipe the device first (slow: full reboot). |
 | `-note TEXT` | Shown to others in `queue`/`devices`. Default: the command. |
+| `-maestro PATH` | Run this flow file or folder with Maestro on the server instead of CMD. Takes `-e`, `-include-tags`, `-exclude-tags`, `-timeout` and `-out` like `emuctl maestro`. |
 
 Order inside `run`: lease → wait ready → `-reset` → `-apk-key` → `-apk` →
 `adb connect` → CMD → release.

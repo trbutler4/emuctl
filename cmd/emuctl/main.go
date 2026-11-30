@@ -58,7 +58,8 @@ Client (EMUCTL_URL: http://host:7600 or ssh://[user@]host, default http://127.0.
       -reset         wipe the device before running
       -note TEXT     shown in queue/status
     CMD gets ANDROID_SERIAL / EMUCTL_SERIAL / EMUCTL_DEVICE / EMUCTL_LEASE.
-    Maestro: emuctl run -apk app.apk -- maestro test flows/
+    Maestro: emuctl run -apk app.apk -maestro flows/   (runs on the server)
+    Maestro on a held lease: emuctl maestro [-out DIR] [-e K=V] LEASE flows/
   emuctl acquire [-device NAME] [-note TEXT]   print lease JSON, keep it alive
   emuctl release LEASE
   emuctl install LEASE APK
@@ -105,6 +106,8 @@ func main() {
 		err = queue(ctx)
 	case "run":
 		code, err = run(ctx, args)
+	case "maestro":
+		code, err = maestroCmd(ctx, args)
 	case "acquire":
 		err = acquire(ctx, args)
 	case "release":
@@ -406,10 +409,19 @@ func run(ctx context.Context, args []string) (int, error) {
 	var apks multi
 	fs.Var(&apks, "apk", "app to install first: an APK, or a .tar.gz/.zip of a simulator .app for iOS (repeatable)")
 	apkKey := fs.String("apk-key", "", "stored app to install first (skipped if the device has it)")
+	maestroPath := fs.String("maestro", "", "run this Maestro flow file or folder on the server instead of CMD")
+	var mf maestroFlags
+	mf.register(fs)
 	fs.Parse(args)
 	argv := fs.Args()
-	if len(argv) == 0 {
-		return 2, errors.New("usage: emuctl run [flags] -- CMD ARGS...")
+	if len(argv) == 0 && *maestroPath == "" {
+		return 2, errors.New("usage: emuctl run [flags] -- CMD ARGS...  or  emuctl run [flags] -maestro FLOWS")
+	}
+	if len(argv) > 0 && *maestroPath != "" {
+		return 2, errors.New("emuctl run: give -maestro or a command, not both")
+	}
+	if *note == "" && *maestroPath != "" {
+		*note = "maestro " + *maestroPath
 	}
 	if *note == "" {
 		*note = strings.Join(argv, " ")
@@ -472,6 +484,24 @@ func run(ctx context.Context, args []string) (int, error) {
 		f.Close()
 		if err != nil {
 			return 1, err
+		}
+	}
+	if *maestroPath != "" {
+		// Maestro runs on the server, next to the device: no local adb
+		// or driver needed. The server keeps the lease alive meanwhile.
+		done := make(chan struct{})
+		var code int
+		var merr error
+		go func() { code, merr = runMaestroOn(ctx, c, l.ID, *maestroPath, &mf); close(done) }()
+		select {
+		case <-done:
+			return code, merr
+		case herr := <-lost:
+			if herr != nil {
+				return 1, fmt.Errorf("lease lost during maestro run: %w", herr)
+			}
+			<-done
+			return code, merr
 		}
 	}
 	env := append(os.Environ(), "EMUCTL_DEVICE="+l.Device, "EMUCTL_LEASE="+l.ID, "EMUCTL_PLATFORM="+l.Platform)
@@ -630,6 +660,12 @@ func sizing(c *config.Config) {
 	// under UI automation uses about two cores and 2 GB.
 	cores += 2 * sims
 	ram += 2048 * sims
+	// A server-side Maestro run is a JVM (about one core and 1 GB) per
+	// device that runs flows at the same time.
+	if _, err := c.MaestroBin(); err == nil {
+		cores += len(c.Devices)
+		ram += 1024 * len(c.Devices)
+	}
 	host := runtime.NumCPU()
 	msg := fmt.Sprintf("%d device(s) ask for %d cores and %d MB RAM; host has %d cores", len(c.Devices), cores, ram, host)
 	if mem := hostMemMB(); mem > 0 {
@@ -720,6 +756,7 @@ func doctor(args []string) error {
 	if c.HasPlatform(config.PlatformIOS) {
 		doctorIOS(c, check)
 	}
+	doctorMaestro(c)
 	if kvm := "/dev/kvm"; runtime.GOOS == "linux" {
 		f, err := os.OpenFile(kvm, os.O_RDWR, 0)
 		if err == nil {

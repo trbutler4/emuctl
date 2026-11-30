@@ -477,6 +477,9 @@ func (s *Simulator) Screenshot(ctx context.Context) ([]byte, error) {
 // HostScreenshot is Screenshot: simctl always captures from the host.
 func (s *Simulator) HostScreenshot(ctx context.Context) ([]byte, error) { return s.Screenshot(ctx) }
 
+// MaestroTarget is the simulator UDID.
+func (s *Simulator) MaestroTarget() (string, []string) { return s.Serial(), nil }
+
 // Biometric notifications understood by the simulator's BiometricKit.
 const (
 	notifyEnrolled = "com.apple.BiometricKit.enrollmentChanged"

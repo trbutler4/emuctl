@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	dev "github.com/trbutler4/emuctl/pkg/device"
 	"github.com/trbutler4/emuctl/pkg/emulator"
 	"github.com/trbutler4/emuctl/pkg/lease"
+	"github.com/trbutler4/emuctl/pkg/maestro"
 	"github.com/trbutler4/emuctl/pkg/proxy"
 	"github.com/trbutler4/emuctl/pkg/simulator"
 )
@@ -53,6 +55,8 @@ type device struct {
 	// ctl serializes start/halt/reset so two resets can never run two
 	// supervisors (and two emulators) for one device.
 	ctl sync.Mutex
+	// maestro allows one Maestro run at a time on the device.
+	maestroMu sync.Mutex
 }
 
 type devBackend = dev.Backend
@@ -79,6 +83,7 @@ type Service struct {
 	// Test hooks: replace adb install and the release/health adb operations.
 	installFn func(ctx context.Context, device, path string) (string, error)
 	opsFn     func(device string) deviceOps
+	maestroFn func(ctx context.Context, work, device string, flows io.Reader, req maestro.Request) (maestro.Result, error)
 }
 
 func New(c *config.Config, log *slog.Logger) (*Service, error) {
