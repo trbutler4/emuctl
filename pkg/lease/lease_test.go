@@ -167,3 +167,35 @@ func TestHoldSkipsLeasedAndBlocksGrants(t *testing.T) {
 		t.Fatal("grant after Done")
 	}
 }
+
+func TestPlatformRequests(t *testing.T) {
+	m, _ := setup("pixel", "iphone")
+	m.SetPlatform("pixel", "android")
+	m.SetPlatform("iphone", "ios")
+	l1, err := m.RequestPlatform("u1", "", "ios", "1.1.1.1", "", 0)
+	if err != nil || l1.State != Active || l1.Device != "iphone" {
+		t.Fatalf("ios request: %+v %v", l1, err)
+	}
+	// The only iOS device is taken: an iOS waiter queues even though the
+	// Android device is free, and an untyped request still gets Android.
+	l2, _ := m.RequestPlatform("u2", "", "ios", "2.2.2.2", "", 0)
+	if l2.State != Queued {
+		t.Fatalf("ios waiter must not get android: %+v", l2)
+	}
+	l3, _ := m.Request("u3", "", "3.3.3.3", "")
+	if l3.State != Active || l3.Device != "pixel" {
+		t.Fatalf("any request: %+v", l3)
+	}
+	m.Release(l1.ID)
+	if g, _ := m.Get(l2.ID, 0); g.State != Active || g.Device != "iphone" {
+		t.Fatalf("ios waiter next: %+v", g)
+	}
+	if _, err := m.RequestPlatform("u4", "pixel", "ios", "4.4.4.4", "", 0); err == nil {
+		t.Fatal("named device of another platform must be refused")
+	}
+	m2, _ := setup("pixel")
+	m2.SetPlatform("pixel", "android")
+	if _, err := m2.RequestPlatform("u", "", "ios", "1.1.1.1", "", 0); err == nil {
+		t.Fatal("platform with no devices must be refused, not queued forever")
+	}
+}

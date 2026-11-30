@@ -105,3 +105,35 @@ func TestReleaseConfig(t *testing.T) {
 		t.Fatalf("legacy reset_on_release must map to wipe: %+v", c)
 	}
 }
+
+func TestIOSDevices(t *testing.T) {
+	c, err := Parse([]byte(`{"sdk":"","devices":{"pixel-1":{},"iphone-1":{"platform":"ios","device_type":"iPhone 17 Pro","fingerprint":true}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ios, android := c.Devices["iphone-1"], c.Devices["pixel-1"]
+	if ios.Platform != PlatformIOS || ios.ConsolePort != 0 || ios.Profile != "" {
+		t.Fatalf("iOS device must get no Android defaults: %+v", ios)
+	}
+	if android.Platform != PlatformAndroid || android.ConsolePort != DefaultConsoleBase {
+		t.Fatalf("android defaults: %+v", android)
+	}
+	if !c.HasPlatform(PlatformIOS) || !c.HasPlatform(PlatformAndroid) {
+		t.Fatal("HasPlatform")
+	}
+	if !strings.HasSuffix(c.LogPath("iphone-1"), "simulator.log") {
+		t.Fatal(c.LogPath("iphone-1"))
+	}
+	for _, bad := range []string{
+		`{"devices":{"a":{"platform":"windows"}}}`,
+		`{"devices":{"a":{"platform":"ios","expose_port":15601}}}`,
+		`{"devices":{"a":{"platform":"ios","unlock_pin":"1234"}}}`,
+		`{"devices":{"a":{"platform":"ios","console_port":5600}}}`,
+		`{"devices":{"ios":{"platform":"ios"}}}`,
+		`{"devices":{"android":{}}}`,
+	} {
+		if _, err := Parse([]byte(bad)); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}

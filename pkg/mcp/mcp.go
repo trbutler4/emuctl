@@ -18,21 +18,25 @@ import (
 	"github.com/trbutler4/emuctl/pkg/client"
 )
 
-const Instructions = `emuctl: managed Android emulators. Devices are exclusive and queued FIFO across all users and agents.
+const Instructions = `emuctl: managed Android emulators and iOS simulators. Devices are exclusive and queued FIFO across all users and agents.
 
 Workflow:
-1. emulator_acquire (optionally device=NAME). Blocks while queued up to wait_seconds; if it returns state "queued", call it again with the same lease_id to keep your place. Never request a second lease while one is queued.
+1. emulator_acquire (optionally device=NAME, or device="ios"/"android" for any device of that platform; emulator_devices lists them). Blocks while queued up to wait_seconds; if it returns state "queued", call it again with the same lease_id to keep your place. Never request a second lease while one is queued.
 2. When active and ready, use the device:
-     emulator_shell runs "adb shell" commands (am start, pm list packages, input tap X Y, input text, uiautomator dump /dev/tty, getprop).
+     emulator_shell runs "adb shell" commands on Android (am start, pm list packages, input tap X Y, input text, uiautomator dump /dev/tty, getprop).
+       On iOS it runs a simctl subcommand on your simulator instead: "launch com.example.app", "terminate com.example.app",
+       "openurl myapp://path", "listapps", "privacy grant all com.example.app", "location set 37.33,-122.03", "ui appearance dark".
+       iOS has no tap or text input through emuctl: drive the UI with Maestro on the emuctl host, or deep links (openurl).
      emulator_screenshot returns the current screen as an image.
-     emulator_install installs an APK from this machine.
+     emulator_install installs an APK (Android), or a .tar.gz/.zip of a simulator .app built for the iphonesimulator SDK (iOS).
    A black screen with only the status bar is usually a lock prompt: apps that lock with the device credential show a
    system prompt that adb screenshots blank. emulator_unlock gets past it (fingerprint, else the device PIN), and
    emulator_screenshot with source=host shows what is really on screen.
-   With adb or Maestro installed locally you can also drive the returned "adb" target directly:
+   On iOS, emulator_finger sends a matching Face ID / Touch ID (finger 2+ sends a non-match) when the device enrolls biometrics.
+   Android only: with adb or Maestro installed locally you can also drive the returned "adb" target directly:
      adb connect <adb>, then adb -s <adb> ..., or maestro --device <adb> test flow.yaml
    Only the machine that acquired the lease can connect. Other clients are refused.
-3. emulator_reset wipes app data and reboots (wipe=true) or just reboots, and returns when the device is ready.
+3. emulator_reset wipes app data and reboots (wipe=true, on iOS "simctl erase") or just reboots, and returns when the device is ready.
 4. Call emulator_release as soon as you are done. Others may be waiting. The lease is kept alive automatically while this MCP server runs and is released if it exits.
 
 Do not run adb kill-server or connect to devices you do not hold. Boot problems: emulator_logs.`
@@ -104,15 +108,15 @@ func New(c *client.Client, version string) *Server {
 			func(ctx context.Context, a map[string]any) (any, error) { return s.C.Queue(ctx) }},
 		{"emulator_acquire", "Queue for a device (or keep waiting on lease_id). Returns the lease; when state is active and ready, use its adb target.",
 			obj(map[string]any{
-				"device":       str("specific device name; omit for any"),
+				"device":       str("specific device name, \"ios\" or \"android\" for any device of that platform; omit for any"),
 				"note":         str("what you are doing, shown to others"),
 				"lease_id":     str("continue waiting on an earlier queued lease"),
 				"wait_seconds": num("max seconds to block (default 120, max 600)"),
 			}), s.acquire},
 		{"emulator_status", "Current state of one of your leases.", obj(map[string]any{"lease_id": str("lease id")}, "lease_id"),
 			func(ctx context.Context, a map[string]any) (any, error) { return s.C.Renew(ctx, sarg(a, "lease_id")) }},
-		{"emulator_install", "Install an APK from this machine onto your leased device (adb install -r -g).",
-			obj(map[string]any{"lease_id": str("lease id"), "apk_path": str("local APK path")}, "lease_id", "apk_path"),
+		{"emulator_install", "Install an app from this machine onto your leased device: an APK on Android (adb install -r -g), or a .tar.gz/.zip holding one simulator .app on iOS.",
+			obj(map[string]any{"lease_id": str("lease id"), "apk_path": str("local APK, or .tar.gz/.zip of a simulator .app")}, "lease_id", "apk_path"),
 			func(ctx context.Context, a map[string]any) (any, error) {
 				f, err := os.Open(sarg(a, "apk_path"))
 				if err != nil {
@@ -121,8 +125,8 @@ func New(c *client.Client, version string) *Server {
 				defer f.Close()
 				return s.C.Install(ctx, sarg(a, "lease_id"), f)
 			}},
-		{"emulator_shell", "Run a command on your leased device with adb shell (on the emulator host, so no local adb is needed). Returns output and exit code.",
-			obj(map[string]any{"lease_id": str("lease id"), "command": str("shell command, e.g. 'input tap 540 1200' or 'am start -n pkg/.Main'")}, "lease_id", "command"),
+		{"emulator_shell", "Run a command on your leased device, on the emulator host so no local tools are needed. Android: adb shell. iOS: a simctl subcommand on your simulator (launch, terminate, openurl, listapps, privacy, location, ui, status_bar, ...). Returns output and exit code.",
+			obj(map[string]any{"lease_id": str("lease id"), "command": str("Android: 'input tap 540 1200' or 'am start -n pkg/.Main'. iOS: 'launch com.example.app' or 'openurl myapp://home'")}, "lease_id", "command"),
 			func(ctx context.Context, a map[string]any) (any, error) {
 				return s.C.Shell(ctx, sarg(a, "lease_id"), sarg(a, "command"))
 			}},
@@ -236,7 +240,11 @@ func (s *Server) acquire(ctx context.Context, a map[string]any) (any, error) {
 	for {
 		if l.State == "active" && l.Ready {
 			if l.ADB == "" {
-				return map[string]any{"lease": l, "next": "Use emulator_shell, emulator_screenshot and emulator_install with this lease_id. Release with emulator_release when done."}, nil
+				next := "Use emulator_shell, emulator_screenshot and emulator_install with this lease_id. Release with emulator_release when done."
+				if l.IOS() {
+					next = "iOS simulator " + l.Serial + ". Install a .tar.gz of a simulator .app with emulator_install, start it with emulator_shell \"launch BUNDLE_ID\", check it with emulator_screenshot. Release with emulator_release when done."
+				}
+				return map[string]any{"lease": l, "next": next}, nil
 			}
 			if ll, err := s.C.LocalADB(ctx, l); err == nil {
 				l = ll

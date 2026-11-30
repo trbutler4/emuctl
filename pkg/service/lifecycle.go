@@ -7,28 +7,20 @@ import (
 	"time"
 
 	"github.com/trbutler4/emuctl/pkg/config"
-	"github.com/trbutler4/emuctl/pkg/emulator"
+	dev "github.com/trbutler4/emuctl/pkg/device"
 	"github.com/trbutler4/emuctl/pkg/lease"
 )
 
-// deviceOps are the adb operations the release and health paths use. The
-// emulator implements them; tests substitute fakes.
-type deviceOps interface {
-	Check(ctx context.Context) (emulator.Health, error)
-	ClearPackages(ctx context.Context, pkgs []string) error
-	DisableAnimations(ctx context.Context) error
-	Shell(ctx context.Context, command string) ([]byte, int, error)
-	KeepAwake(ctx context.Context) error
-	EnsurePIN(ctx context.Context) error
-	EnsureFingerprint(ctx context.Context) error
-}
+// deviceOps are the device operations the release and health paths use.
+// Every backend implements them; tests substitute fakes.
+type deviceOps = dev.Ops
 
 // maxUnverified inconclusive health checks in a row restart a device.
 const maxUnverified = 3
 
 func (s *Service) ops(d *device) deviceOps {
 	if s.opsFn != nil {
-		return s.opsFn(d.emu.Name)
+		return s.opsFn(d.name)
 	}
 	return d.emu
 }
@@ -108,22 +100,22 @@ func (s *Service) releaseClean(d *device) error {
 // one costs a full boot. maxUnverified inconclusive checks in a row are
 // treated as broken, since a hung emulator still accepts TCP connections and
 // would otherwise stay in the pool forever.
-func (s *Service) healthGate(d *device, log *slog.Logger, why string) emulator.Health {
+func (s *Service) healthGate(d *device, log *slog.Logger, why string) dev.Health {
 	ctx, cancel := context.WithTimeout(s.baseCtx(), 30*time.Second)
 	defer cancel()
 	h, err := s.ops(d).Check(ctx)
-	s.Metrics.healthChecks.Inc(d.emu.Name, why, h.String())
+	s.Metrics.healthChecks.Inc(d.name, why, h.String())
 	switch h {
-	case emulator.Broken:
+	case dev.Broken:
 		log.Warn("health check: broken, restarting", "check", why, "err", err)
 		s.markBroken(d, "broken", err)
-	case emulator.Unknown:
+	case dev.Unknown:
 		n := 0
 		s.set(d, func(st *DeviceStatus) { st.Unverified++; n = st.Unverified })
 		if n >= maxUnverified {
 			log.Warn("health check: inconclusive too many times in a row, restarting", "check", why, "count", n, "err", err)
 			s.markBroken(d, "unverified", fmt.Errorf("%d inconclusive health checks in a row: %v", n, err))
-			return emulator.Broken
+			return dev.Broken
 		}
 		log.Warn("health check: inconclusive, keeping device", "check", why, "count", n, "err", err)
 	default:
@@ -133,7 +125,7 @@ func (s *Service) healthGate(d *device, log *slog.Logger, why string) emulator.H
 }
 
 func (s *Service) markBroken(d *device, reason string, err error) {
-	s.Metrics.restarts.Inc(d.emu.Name, reason)
+	s.Metrics.restarts.Inc(d.name, reason)
 	s.set(d, func(st *DeviceStatus) {
 		st.Restarts++
 		st.Unverified = 0
@@ -183,7 +175,7 @@ func (s *Service) prepare(ctx context.Context, d *device, log *slog.Logger) {
 	if err := o.EnsurePIN(short); err != nil {
 		log.Warn("set unlock_pin as the screen lock", "err", err)
 	}
-	if s.Cfg.Devices[d.emu.Name].Fingerprint {
+	if s.Cfg.Devices[d.name].Fingerprint {
 		long, cancel := context.WithTimeout(ctx, 3*time.Minute)
 		defer cancel()
 		if err := o.EnsureFingerprint(long); err != nil {

@@ -25,9 +25,12 @@ const (
 )
 
 type Lease struct {
-	ID       string    `json:"id"`
-	User     string    `json:"user"`
-	Want     string    `json:"want"` // requested device, "" = any
+	ID   string `json:"id"`
+	User string `json:"user"`
+	Want string `json:"want"` // requested device, "" = any
+	// Platform limits an "any device" request to one platform ("android",
+	// "ios"). Empty matches every device.
+	Platform string    `json:"platform,omitempty"`
 	Device   string    `json:"device,omitempty"`
 	State    State     `json:"state"`
 	ClientIP string    `json:"client_ip"`
@@ -54,13 +57,15 @@ type Hooks struct {
 type Manager struct {
 	mu      sync.Mutex
 	devices []string
-	busy    map[string]bool // device unavailable (e.g. resetting, not booted)
-	maint   map[string]bool // held for maintenance (release cleanup, health check)
-	holder  map[string]*Lease
-	queue   []*Lease
-	all     map[string]*Lease
-	TTL     time.Duration
-	Hooks   Hooks
+	// platform of each device, for requests that ask for a platform.
+	platform map[string]string
+	busy     map[string]bool // device unavailable (e.g. resetting, not booted)
+	maint    map[string]bool // held for maintenance (release cleanup, health check)
+	holder   map[string]*Lease
+	queue    []*Lease
+	all      map[string]*Lease
+	TTL      time.Duration
+	Hooks    Hooks
 	// HoldOnEnd keeps a device out of the pool when its lease ends until the
 	// owner calls Done, so the Ended hook finishes cleanup before anyone else
 	// is granted the device.
@@ -69,8 +74,15 @@ type Manager struct {
 }
 
 func NewManager(devices []string, ttl time.Duration) *Manager {
-	return &Manager{devices: devices, busy: map[string]bool{}, maint: map[string]bool{}, holder: map[string]*Lease{},
-		all: map[string]*Lease{}, TTL: ttl, now: time.Now}
+	return &Manager{devices: devices, platform: map[string]string{}, busy: map[string]bool{}, maint: map[string]bool{},
+		holder: map[string]*Lease{}, all: map[string]*Lease{}, TTL: ttl, now: time.Now}
+}
+
+// SetPlatform records a device's platform. Call before serving requests.
+func (m *Manager) SetPlatform(dev, platform string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.platform[dev] = platform
 }
 
 func newID() string {
@@ -102,20 +114,50 @@ func (m *Manager) Request(user, want, ip, note string) (Lease, error) {
 }
 
 func (m *Manager) RequestTTL(user, want, ip, note string, ttl time.Duration) (Lease, error) {
+	return m.RequestPlatform(user, want, "", ip, note, ttl)
+}
+
+// RequestPlatform is RequestTTL limited to devices of platform when want is
+// empty. With want set, platform must match that device or be empty.
+func (m *Manager) RequestPlatform(user, want, platform, ip, note string, ttl time.Duration) (Lease, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if want != "" && !m.known(want) {
 		return Lease{}, fmt.Errorf("unknown device %q", want)
 	}
+	if platform != "" {
+		if want != "" && m.platform[want] != platform {
+			return Lease{}, fmt.Errorf("device %q is %s, not %s", want, m.platformOf(want), platform)
+		}
+		if want == "" && !m.hasPlatform(platform) {
+			return Lease{}, fmt.Errorf("no %s devices", platform)
+		}
+	}
 	if ttl <= 0 {
 		ttl = m.TTL
 	}
-	l := &Lease{ID: newID(), User: user, Want: want, ClientIP: ip, Note: note, TTL: Duration(ttl),
+	l := &Lease{ID: newID(), User: user, Want: want, Platform: platform, ClientIP: ip, Note: note, TTL: Duration(ttl),
 		State: Queued, Queued: m.now(), seen: m.now(), changed: make(chan struct{})}
 	m.all[l.ID] = l
 	m.queue = append(m.queue, l)
 	m.dispatch()
 	return m.view(l), nil
+}
+
+func (m *Manager) platformOf(dev string) string {
+	if p := m.platform[dev]; p != "" {
+		return p
+	}
+	return "untyped"
+}
+
+func (m *Manager) hasPlatform(p string) bool {
+	for _, d := range m.devices {
+		if m.platform[d] == p {
+			return true
+		}
+	}
+	return false
 }
 
 // dispatch grants queued leases to free devices in FIFO order. Caller holds mu.
@@ -133,7 +175,7 @@ func (m *Manager) dispatch() {
 			}
 		} else {
 			for _, d := range m.devices {
-				if free[d] {
+				if free[d] && (l.Platform == "" || m.platform[d] == l.Platform) {
 					dev = d
 					break
 				}

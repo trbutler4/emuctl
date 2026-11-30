@@ -58,6 +58,16 @@ const (
 )
 
 type Device struct {
+	// "android" (default) or "ios". iOS devices are Xcode simulators
+	// managed with `xcrun simctl` and need a macOS host with Xcode.
+	Platform string `json:"platform,omitempty"`
+	// iOS: simulator device type, e.g. "iPhone 17 Pro" or
+	// com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro. Default: the
+	// newest iPhone Pro the installed Xcode offers.
+	DeviceType string `json:"device_type,omitempty"`
+	// iOS: runtime identifier or name, e.g. "iOS 26.5" or
+	// com.apple.CoreSimulator.SimRuntime.iOS-26-5. Default: newest iOS.
+	Runtime string `json:"runtime,omitempty"`
 	// Hardware profile passed to avdmanager --device (e.g. pixel_7).
 	Profile string `json:"profile,omitempty"`
 	// SDK package of the system image.
@@ -141,6 +151,22 @@ var nameRE = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 var pinRE = regexp.MustCompile(`^[0-9]{4,16}$`)
 
 var pkgRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$`)
+
+// Platforms. Kept in sync with pkg/device, which config cannot import.
+const (
+	PlatformAndroid = "android"
+	PlatformIOS     = "ios"
+)
+
+// HasPlatform reports whether any device runs on platform p.
+func (c *Config) HasPlatform(p string) bool {
+	for _, d := range c.Devices {
+		if d.Platform == p {
+			return true
+		}
+	}
+	return false
+}
 
 // Release modes.
 const (
@@ -322,8 +348,19 @@ func (c *Config) applyDefaults() {
 	if c.Devices == nil {
 		c.Devices = map[string]Device{}
 	}
-	for i, name := range c.Names() {
+	i := 0 // index among Android devices, for default ports
+	for _, name := range c.Names() {
 		d := c.Devices[name]
+		if d.Platform == "" {
+			d.Platform = PlatformAndroid
+		}
+		if d.Platform == PlatformIOS {
+			// Simulators have no ports, AVD or hardware knobs: simctl
+			// picks them from the device type.
+			c.Devices[name] = d
+			continue
+		}
+		i++
 		if d.Profile == "" {
 			d.Profile = "pixel_7"
 		}
@@ -331,7 +368,7 @@ func (c *Config) applyDefaults() {
 			d.Image = DefaultImage(c.SDK)
 		}
 		if d.ConsolePort == 0 {
-			d.ConsolePort = DefaultConsoleBase + 2*i
+			d.ConsolePort = DefaultConsoleBase + 2*(i-1)
 		}
 		if d.RAM == 0 {
 			d.RAM = 2048
@@ -403,7 +440,7 @@ func (c *Config) Validate() error {
 	}
 	for _, p := range c.ReleasePackages {
 		if !pkgRE.MatchString(p) {
-			return fmt.Errorf("release_packages: %q is not an Android package name", p)
+			return fmt.Errorf("release_packages: %q is not an Android package or iOS bundle id", p)
 		}
 	}
 	if c.Open() && (!isLoopback(c.API) || !isLoopback(c.Listen)) {
@@ -421,6 +458,21 @@ func (c *Config) Validate() error {
 		d := c.Devices[name]
 		if !nameRE.MatchString(name) {
 			return fmt.Errorf("device %q: name must match %s", name, nameRE)
+		}
+		if name == PlatformAndroid || name == PlatformIOS {
+			return fmt.Errorf("device %q: name is reserved (clients use it to ask for any device of that platform)", name)
+		}
+		switch d.Platform {
+		case PlatformAndroid:
+		case PlatformIOS:
+			// fingerprint is allowed: it enrolls Face ID / Touch ID, which
+			// needs no passcode on a simulator.
+			if d.ExposePort != 0 || d.UnlockPIN != "" || d.ConsolePort != 0 {
+				return fmt.Errorf("device %s: expose_port, console_port and unlock_pin are Android only", name)
+			}
+			continue
+		default:
+			return fmt.Errorf("device %s: platform %q must be android or ios", name, d.Platform)
 		}
 		if d.ConsolePort < MinConsolePort || d.ConsolePort > MaxConsolePort || d.ConsolePort%2 != 0 {
 			return fmt.Errorf("device %s: console_port must be even, %d-%d", name, MinConsolePort, MaxConsolePort)
@@ -463,7 +515,15 @@ func (c *Config) AVDName(name string) string {
 	}
 	return "emuctl-" + name
 }
-func (c *Config) LogPath(name string) string { return filepath.Join(c.DeviceDir(name), "emulator.log") }
+func (c *Config) LogPath(name string) string {
+	if c.Devices[name].Platform == PlatformIOS {
+		return filepath.Join(c.DeviceDir(name), "simulator.log")
+	}
+	return filepath.Join(c.DeviceDir(name), "emulator.log")
+}
+
+// SimName is the simctl device name emuctl creates for an iOS device.
+func (c *Config) SimName(name string) string { return "emuctl-" + name }
 func (c *Config) Serial(name string) string {
 	return fmt.Sprintf("emulator-%d", c.Devices[name].ConsolePort)
 }

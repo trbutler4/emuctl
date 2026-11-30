@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/trbutler4/emuctl/pkg/device"
 	"regexp"
 	"strconv"
 	"strings"
@@ -186,13 +187,7 @@ func (e *Emulator) enterPIN(ctx context.Context, ui []uiNode) error {
 }
 
 // UnlockResult says what UnlockScreen found and did.
-type UnlockResult struct {
-	Found   []string `json:"found"`           // prompts seen, in order
-	Actions []string `json:"actions"`         // what emuctl did about them
-	Focus   string   `json:"focus"`           // focused window afterwards
-	Cleared bool     `json:"cleared"`         // nothing asks for credentials any more
-	Error   string   `json:"error,omitempty"` // why it is still locked
-}
+type UnlockResult = device.UnlockResult
 
 // UnlockScreen gets past whatever is asking for the device credential: the
 // lock screen, an app's BiometricPrompt (with the enrolled fingerprint) or a

@@ -70,13 +70,19 @@ type Lease struct {
 	Note     string    `json:"note"`
 	Position int       `json:"position"`
 	Expires  time.Time `json:"expires_at"`
+	Platform string    `json:"platform"` // android | ios
 	ADB      string    `json:"adb"`
-	Serial   string    `json:"serial"`
-	Ready    bool      `json:"ready"`
+	// Serial: adb serial on Android, simulator UDID (on the server) on iOS.
+	Serial string `json:"serial"`
+	Ready  bool   `json:"ready"`
 }
+
+// IOS reports whether the lease is for an iOS simulator.
+func (l Lease) IOS() bool { return l.Platform == "ios" }
 
 type Device struct {
 	Name     string    `json:"name"`
+	Platform string    `json:"platform"`
 	State    string    `json:"state"`
 	Serial   string    `json:"serial"`
 	ADB      string    `json:"adb"`
@@ -137,8 +143,14 @@ func (c *Client) Queue(ctx context.Context) ([]Lease, error) {
 	return out, c.Do(ctx, "GET", "/v1/queue", nil, &out)
 }
 
+// Request queues for a device. device is a device name, "" for any device,
+// or a platform ("ios", "android") for any device of that platform.
 func (c *Client) Request(ctx context.Context, device, note string) (Lease, error) {
-	b, _ := json.Marshal(map[string]string{"device": device, "note": note})
+	req := map[string]string{"device": device, "note": note}
+	if device == "ios" || device == "android" {
+		req = map[string]string{"platform": device, "note": note}
+	}
+	b, _ := json.Marshal(req)
 	var l Lease
 	return l, c.Do(ctx, "POST", "/v1/leases", bytes.NewReader(b), &l)
 }
