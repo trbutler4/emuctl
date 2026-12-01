@@ -48,6 +48,7 @@ Lease fields: `id`, `user`, `want`, `device`, `state` (`queued`, `active`,
 | GET | `/v1/leases/{id}/screenshot` | `?source=host` | `image/png`. Default is `adb screencap`, which returns secure windows (lock and PIN prompts, FLAG_SECURE apps) as black. `source=host` reads the emulator display from outside Android and shows them. |
 | POST | `/v1/leases/{id}/unlock` | | `{"found","actions","focus","cleared","error"}`: passes the lock screen and app credential prompts (enrolled fingerprint, else `unlock_pin`). Safe when nothing is locked. |
 | POST | `/v1/leases/{id}/finger` | `?id=1` | touch the virtual fingerprint sensor |
+| POST | `/v1/leases/{id}/maestro` | multipart `request` JSON + `flows` .tar.gz | run Maestro on the server, see [maestro.md](maestro.md) |
 | GET | `/v1/devices/{name}/logs` | `?bytes=N` | `{"log"}` tail of the emulator log |
 | POST | `/v1/devices/{name}/restart` | `?wipe=1` | restart a device not leased by someone else |
 | GET | `/v1/apks` | | stored APKs: `key`, `bytes`, `last_used` |

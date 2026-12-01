@@ -13,6 +13,7 @@ Start with docs/quickstart.md. Key rules: always release (run and MCP do it for 
 - [CLI](docs/cli.md): all commands, `run` flags, exit codes
 - [HTTP API](docs/api.md): endpoints, lease lifecycle with curl, status codes
 - [Operating](docs/operating.md): config, release modes, health checks, sizing, metrics
+- [iOS](docs/ios.md): iOS simulators on a macOS host: config, .app install, simctl shell, differences from Android
 - [Troubleshooting](docs/troubleshooting.md): symptom, cause, fix
 
 ## Optional

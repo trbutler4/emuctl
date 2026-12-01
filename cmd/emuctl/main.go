@@ -58,7 +58,8 @@ Client (EMUCTL_URL: http://host:7600 or ssh://[user@]host, default http://127.0.
       -reset         wipe the device before running
       -note TEXT     shown in queue/status
     CMD gets ANDROID_SERIAL / EMUCTL_SERIAL / EMUCTL_DEVICE / EMUCTL_LEASE.
-    Maestro: emuctl run -apk app.apk -- maestro test flows/
+    Maestro: emuctl run -apk app.apk -maestro flows/   (runs on the server)
+    Maestro on a held lease: emuctl maestro [-out DIR] [-e K=V] LEASE flows/
   emuctl acquire [-device NAME] [-note TEXT]   print lease JSON, keep it alive
   emuctl release LEASE
   emuctl install LEASE APK
@@ -105,6 +106,8 @@ func main() {
 		err = queue(ctx)
 	case "run":
 		code, err = run(ctx, args)
+	case "maestro":
+		code, err = maestroCmd(ctx, args)
 	case "acquire":
 		err = acquire(ctx, args)
 	case "release":
@@ -318,13 +321,21 @@ func devices(ctx context.Context) error {
 		return err
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "DEVICE\tSTATE\tADB\tHOLDER\tRESTARTS")
+	fmt.Fprintln(w, "DEVICE\tPLATFORM\tSTATE\tADB/UDID\tHOLDER\tRESTARTS")
 	for _, d := range ds {
 		holder := "-"
 		if d.Holder != nil {
 			holder = fmt.Sprintf("%s (%s)", d.Holder.User, d.Holder.Note)
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\n", d.Name, d.State, d.ADB, holder, d.Restarts)
+		target := d.ADB
+		if d.Platform == config.PlatformIOS {
+			target = d.Serial
+		}
+		platform := d.Platform
+		if platform == "" {
+			platform = config.PlatformAndroid // older servers
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\n", d.Name, platform, d.State, target, holder, d.Restarts)
 	}
 	return w.Flush()
 }
@@ -396,12 +407,21 @@ func run(ctx context.Context, args []string) (int, error) {
 	note := fs.String("note", "", "note shown to other users")
 	reset := fs.Bool("reset", false, "wipe the device first")
 	var apks multi
-	fs.Var(&apks, "apk", "APK to install first (repeatable)")
-	apkKey := fs.String("apk-key", "", "stored APK to install first (skipped if the device has it)")
+	fs.Var(&apks, "apk", "app to install first: an APK, or a .tar.gz/.zip of a simulator .app for iOS (repeatable)")
+	apkKey := fs.String("apk-key", "", "stored app to install first (skipped if the device has it)")
+	maestroPath := fs.String("maestro", "", "run this Maestro flow file or folder on the server instead of CMD")
+	var mf maestroFlags
+	mf.register(fs)
 	fs.Parse(args)
 	argv := fs.Args()
-	if len(argv) == 0 {
-		return 2, errors.New("usage: emuctl run [flags] -- CMD ARGS...")
+	if len(argv) == 0 && *maestroPath == "" {
+		return 2, errors.New("usage: emuctl run [flags] -- CMD ARGS...  or  emuctl run [flags] -maestro FLOWS")
+	}
+	if len(argv) > 0 && *maestroPath != "" {
+		return 2, errors.New("emuctl run: give -maestro or a command, not both")
+	}
+	if *note == "" && *maestroPath != "" {
+		*note = "maestro " + *maestroPath
 	}
 	if *note == "" {
 		*note = strings.Join(argv, " ")
@@ -466,22 +486,47 @@ func run(ctx context.Context, args []string) (int, error) {
 			return 1, err
 		}
 	}
-	if l.ADB == "" {
-		return 1, fmt.Errorf("device %s has no expose_port, adb is not reachable remotely", l.Device)
+	if *maestroPath != "" {
+		// Maestro runs on the server, next to the device: no local adb
+		// or driver needed. The server keeps the lease alive meanwhile.
+		done := make(chan struct{})
+		var code int
+		var merr error
+		go func() { code, merr = runMaestroOn(ctx, c, l.ID, *maestroPath, &mf); close(done) }()
+		select {
+		case <-done:
+			return code, merr
+		case herr := <-lost:
+			if herr != nil {
+				return 1, fmt.Errorf("lease lost during maestro run: %w", herr)
+			}
+			<-done
+			return code, merr
+		}
 	}
-	if l, err = c.LocalADB(ctx, l); err != nil {
-		return 1, err
+	env := append(os.Environ(), "EMUCTL_DEVICE="+l.Device, "EMUCTL_LEASE="+l.ID, "EMUCTL_PLATFORM="+l.Platform)
+	if l.IOS() {
+		// The simulator lives on the server. CMD drives it through the
+		// API (emuctl shell/screenshot/install $EMUCTL_LEASE), or runs on
+		// the server itself (e.g. maestro --device $EMUCTL_SERIAL).
+		env = append(env, "EMUCTL_SERIAL="+l.Serial, "EMUCTL_UDID="+l.Serial)
+	} else {
+		if l.ADB == "" {
+			return 1, fmt.Errorf("device %s has no expose_port, adb is not reachable remotely", l.Device)
+		}
+		if l, err = c.LocalADB(ctx, l); err != nil {
+			return 1, err
+		}
+		if err := adbConnect(ctx, l.ADB); err != nil {
+			return 1, err
+		}
+		defer adbDisconnect(l.ADB)
+		env = append(env, "ANDROID_SERIAL="+l.ADB, "EMUCTL_SERIAL="+l.ADB)
 	}
-	if err := adbConnect(ctx, l.ADB); err != nil {
-		return 1, err
-	}
-	defer adbDisconnect(l.ADB)
 
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	cmd.Env = append(os.Environ(),
-		"ANDROID_SERIAL="+l.ADB, "EMUCTL_SERIAL="+l.ADB,
-		"EMUCTL_DEVICE="+l.Device, "EMUCTL_LEASE="+l.ID)
+	cmd.Env = env
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = 10 * time.Second
 	if err := cmd.Start(); err != nil {
@@ -588,7 +633,11 @@ func acquire(ctx context.Context, args []string) error {
 		return err
 	}
 	json.NewEncoder(os.Stdout).Encode(l)
-	fmt.Fprintf(os.Stderr, "emuctl: holding %s, Ctrl-C to release. adb connect %s\n", l.Device, l.ADB)
+	if l.IOS() {
+		fmt.Fprintf(os.Stderr, "emuctl: holding %s (iOS simulator %s), Ctrl-C to release. Use emuctl shell/screenshot/install %s\n", l.Device, l.Serial, l.ID)
+	} else {
+		fmt.Fprintf(os.Stderr, "emuctl: holding %s, Ctrl-C to release. adb connect %s\n", l.Device, l.ADB)
+	}
 	err = c.Heartbeat(ctx, l.ID, 20*time.Second)
 	c.Release(context.Background(), l.ID)
 	return err
@@ -598,10 +647,24 @@ func acquire(ctx context.Context, args []string) error {
 // Emulators under CPU contention boot slowly and drop adb ("offline"), and
 // an overloaded host fails every device, not just the extra one.
 func sizing(c *config.Config) {
-	cores, ram := 0, 0
+	cores, ram, sims := 0, 0, 0
 	for _, d := range c.Devices {
+		if d.Platform == config.PlatformIOS {
+			sims++
+			continue
+		}
 		cores += d.Cores
 		ram += d.RAM
+	}
+	// simctl has no per-device limits. A booted simulator running an app
+	// under UI automation uses about two cores and 2 GB.
+	cores += 2 * sims
+	ram += 2048 * sims
+	// A server-side Maestro run is a JVM (about one core and 1 GB) per
+	// device that runs flows at the same time.
+	if _, err := c.MaestroBin(); err == nil {
+		cores += len(c.Devices)
+		ram += 1024 * len(c.Devices)
 	}
 	host := runtime.NumCPU()
 	msg := fmt.Sprintf("%d device(s) ask for %d cores and %d MB RAM; host has %d cores", len(c.Devices), cores, ram, host)
@@ -668,12 +731,18 @@ func doctor(args []string) error {
 		return errors.New("config problem")
 	}
 	exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
-	check(c.SDK != "", "Android SDK found", "install Android Studio or the command-line tools, then set \"sdk\" in the config or ANDROID_SDK_ROOT")
-	if c.SDK != "" {
+	android := c.HasPlatform(config.PlatformAndroid)
+	if android {
+		check(c.SDK != "", "Android SDK found", "install Android Studio or the command-line tools, then set \"sdk\" in the config or ANDROID_SDK_ROOT")
+	}
+	if android && c.SDK != "" {
 		check(exists(filepath.Join(c.SDK, "emulator", "emulator")), "emulator in "+c.SDK, "sdkmanager emulator")
 		check(exists(filepath.Join(c.SDK, "platform-tools", "adb")), "adb in "+c.SDK, "sdkmanager platform-tools")
 		for _, name := range c.Names() {
 			d := c.Devices[name]
+			if d.Platform != config.PlatformAndroid {
+				continue
+			}
 			avd := filepath.Join(c.AVDHome(name), c.AVDName(name)+".avd", "config.ini")
 			if exists(avd) {
 				check(true, name+": AVD "+filepath.Dir(avd), "")
@@ -684,6 +753,10 @@ func doctor(args []string) error {
 				fmt.Sprintf("install it with sdkmanager %q or Android Studio > Settings > SDK Platforms, or set \"image\" to one you have", d.Image))
 		}
 	}
+	if c.HasPlatform(config.PlatformIOS) {
+		doctorIOS(c, check)
+	}
+	doctorMaestro(c)
 	if kvm := "/dev/kvm"; runtime.GOOS == "linux" {
 		f, err := os.OpenFile(kvm, os.O_RDWR, 0)
 		if err == nil {

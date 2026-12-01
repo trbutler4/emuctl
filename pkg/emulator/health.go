@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/trbutler4/emuctl/pkg/device"
 	"net"
 	"os/exec"
 	"strings"
@@ -11,22 +12,13 @@ import (
 )
 
 // Health is the result of a bounded device check.
-type Health int
+type Health = device.Health
 
 const (
-	// Healthy: adb reached the device and Android reports boot completed.
-	Healthy Health = iota
-	// Unknown: the check itself failed (timeout, adb error). This is not
-	// evidence the device is broken, so callers must not tear it down.
-	Unknown
-	// Broken: positive evidence the device is unusable, such as its adb port
-	// not accepting connections or Android no longer reporting boot completed.
-	Broken
+	Healthy = device.Healthy
+	Unknown = device.Unknown
+	Broken  = device.Broken
 )
-
-func (h Health) String() string {
-	return [...]string{"healthy", "unknown", "broken"}[h]
-}
 
 // Check probes the device within ctx. It only reads state.
 func (e *Emulator) Check(ctx context.Context) (Health, error) {

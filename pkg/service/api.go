@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/trbutler4/emuctl/pkg/apkstore"
-	"github.com/trbutler4/emuctl/pkg/emulator"
+	dev "github.com/trbutler4/emuctl/pkg/device"
 	"github.com/trbutler4/emuctl/pkg/lease"
 )
 
@@ -27,12 +27,13 @@ import (
 //	GET    /v1/leases/{id}?wait=30s          long-poll until granted/changed
 //	POST   /v1/leases/{id}/renew             heartbeat, extends TTL
 //	DELETE /v1/leases/{id}                   release (or leave the queue)
-//	POST   /v1/leases/{id}/install           body: APK bytes, adb install -r -g
-//	POST   /v1/leases/{id}/install?apk=KEY   install a stored APK; no-op if the device has it
+//	POST   /v1/leases/{id}/install           body: APK bytes (adb install -r -g), or on iOS a .tar.gz/.zip of a simulator .app
+//	POST   /v1/leases/{id}/install?apk=KEY   install a stored app; no-op if the device has it
 //	GET    /v1/apks                          stored APKs
 //	PUT    /v1/apks/{key}                    body: APK bytes; 409 if key exists
 //	POST   /v1/leases/{id}/reset?wipe=1      reboot the leased device, optionally wiping data
-//	POST   /v1/leases/{id}/shell {"command"} adb shell on the leased device
+//	POST   /v1/leases/{id}/shell {"command"} adb shell on Android; on iOS a simctl subcommand (launch, openurl, terminate, ...) on the leased simulator
+//	POST   /v1/leases/{id}/maestro           multipart: "request" JSON + "flows" .tar.gz; runs Maestro on the emuctl host, returns result and artifacts
 //	GET    /v1/leases/{id}/screenshot        PNG of the screen (?source=host: emulator framebuffer, shows secure windows)
 //	POST   /v1/leases/{id}/unlock            get past the lock screen and app credential prompts
 //	POST   /v1/leases/{id}/finger?id=1       touch the virtual fingerprint sensor
@@ -138,9 +139,12 @@ func (s *Service) owned(r *http.Request, user string, active bool) (lease.Lease,
 // LeaseView adds connection details to an active lease.
 type LeaseView struct {
 	lease.Lease
-	ADB    string `json:"adb,omitempty"`    // `adb connect` target
-	Serial string `json:"serial,omitempty"` // serial after connect, for maestro --device
-	Ready  bool   `json:"ready"`            // device booted and usable
+	Platform string `json:"platform,omitempty"` // android | ios
+	ADB      string `json:"adb,omitempty"`      // `adb connect` target (Android)
+	// Serial is the adb serial after connect on Android, for maestro
+	// --device. On iOS it is the simulator UDID on the emuctl host.
+	Serial string `json:"serial,omitempty"`
+	Ready  bool   `json:"ready"` // device booted and usable
 }
 
 // view adds connection details. When the forwarders bind a wildcard address
@@ -150,8 +154,13 @@ func (s *Service) view(r *http.Request, l lease.Lease) LeaseView {
 	if l.State == lease.Active {
 		d := s.devs[l.Device]
 		d.mu.Lock()
-		v.ADB, v.Ready = d.st.ADB, d.st.State == "booted"
+		v.ADB, v.Ready, v.Platform = d.st.ADB, d.st.State == "booted", d.st.Platform
+		udid := d.st.Serial
 		d.mu.Unlock()
+		if v.Platform == dev.IOS {
+			v.Serial = udid
+			return v
+		}
 		if host, port, err := net.SplitHostPort(v.ADB); err == nil {
 			if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
 				reqHost := r.Host
@@ -176,9 +185,10 @@ func (s *Service) Handler() http.Handler {
 	}))
 	mux.HandleFunc("POST /v1/leases", s.wrap(func(w http.ResponseWriter, r *http.Request, user string) (any, error) {
 		var req struct {
-			Device string `json:"device"`
-			Note   string `json:"note"`
-			TTL    int    `json:"ttl_seconds"` // without heartbeat; default lease_ttl
+			Device   string `json:"device"`
+			Platform string `json:"platform"` // "android" | "ios" | "" (any)
+			Note     string `json:"note"`
+			TTL      int    `json:"ttl_seconds"` // without heartbeat; default lease_ttl
 		}
 		if r.ContentLength != 0 {
 			if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
@@ -189,7 +199,12 @@ func (s *Service) Handler() http.Handler {
 		if ttl > s.Cfg.MaxTTL() {
 			return nil, fail(http.StatusBadRequest, "ttl_seconds above max_lease_ttl %s", s.Cfg.MaxTTL())
 		}
-		l, err := s.Leases.RequestTTL(user, req.Device, clientIP(r), req.Note, ttl)
+		switch req.Platform {
+		case "", dev.Android, dev.IOS:
+		default:
+			return nil, fail(http.StatusBadRequest, "platform must be android or ios")
+		}
+		l, err := s.Leases.RequestPlatform(user, req.Device, req.Platform, clientIP(r), req.Note, ttl)
 		if err != nil {
 			return nil, err
 		}
@@ -248,6 +263,13 @@ func (s *Service) Handler() http.Handler {
 		s.Log.Info("reset requested", "lease", l.ID, "user", user, "device", l.Device, "wipe", wipe)
 		return s.view(r, l), nil
 	}))
+	mux.HandleFunc("POST /v1/leases/{id}/maestro", s.wrap(func(w http.ResponseWriter, r *http.Request, user string) (any, error) {
+		l, err := s.owned(r, user, true)
+		if err != nil {
+			return nil, err
+		}
+		return s.runMaestro(w, r, l)
+	}))
 	mux.HandleFunc("POST /v1/leases/{id}/shell", s.wrap(func(w http.ResponseWriter, r *http.Request, user string) (any, error) {
 		l, err := s.owned(r, user, true)
 		if err != nil {
@@ -267,7 +289,7 @@ func (s *Service) Handler() http.Handler {
 		}
 		out, code, err := d.emu.Shell(ctx, req.Command)
 		if err != nil {
-			return nil, fail(http.StatusBadGateway, "adb shell: %v", err)
+			return nil, fail(http.StatusBadGateway, "shell: %v", err)
 		}
 		if len(out) > 1<<20 {
 			out = append(out[:1<<20], []byte("\n[truncated]")...)
@@ -315,7 +337,7 @@ func (s *Service) Handler() http.Handler {
 		if err != nil {
 			return nil, err
 		}
-		id := emulator.FingerID
+		id := 1 // the finger emuctl enrolls; a matching face on iOS
 		if v := r.URL.Query().Get("id"); v != "" {
 			if id, err = strconv.Atoi(v); err != nil || id < 1 || id > 10 {
 				return nil, fail(http.StatusBadRequest, "id must be a finger id 1-10")
@@ -351,12 +373,12 @@ func (s *Service) Handler() http.Handler {
 		if !ok {
 			return nil, fail(http.StatusNotFound, "unknown device")
 		}
-		if l, held := s.Leases.Holder(d.emu.Name); held && l.User != user {
+		if l, held := s.Leases.Holder(d.name); held && l.User != user {
 			return nil, fail(http.StatusConflict, "device is leased by %s", l.User)
 		}
-		s.Metrics.restarts.Inc(d.emu.Name, "request")
+		s.Metrics.restarts.Inc(d.name, "request")
 		go s.reset(d, r.URL.Query().Get("wipe") == "1")
-		return map[string]string{"restarting": d.emu.Name}, nil
+		return map[string]string{"restarting": d.name}, nil
 	}))
 	mux.HandleFunc("GET /v1/apks", s.wrap(func(w http.ResponseWriter, r *http.Request, user string) (any, error) {
 		return s.APKs.List()
@@ -459,7 +481,8 @@ func (s *Service) installStored(r *http.Request, l lease.Lease, key string) (any
 	return map[string]any{"installed": true, "apk": key, "output": out}, nil
 }
 
-// adbInstall runs `adb install -r -g` on the leased device. Tests replace it.
+// adbInstall installs the uploaded app on the leased device (adb install on
+// Android, simctl install on iOS). Tests replace it.
 func (s *Service) adbInstall(ctx context.Context, l lease.Lease, path, source string) (out string, err error) {
 	start := time.Now()
 	defer func() {
@@ -479,12 +502,12 @@ func (s *Service) adbInstall(ctx context.Context, l lease.Lease, path, source st
 	if err := d.emu.Connect(ctx); err != nil {
 		return "", fail(http.StatusServiceUnavailable, "device not reachable: %v", err)
 	}
-	raw, err := d.emu.ADB(ctx, "install", "-r", "-g", path)
-	s.Log.Info("install", "lease", l.ID, "user", l.User, "device", l.Device, "apk", path, "err", err)
-	if err != nil || !strings.Contains(string(raw), "Success") {
-		return "", fail(http.StatusUnprocessableEntity, "adb install failed: %v %s", err, strings.TrimSpace(string(raw)))
+	out, err = d.emu.Install(ctx, path)
+	s.Log.Info("install", "lease", l.ID, "user", l.User, "device", l.Device, "file", path, "err", err)
+	if err != nil {
+		return "", fail(http.StatusUnprocessableEntity, "install failed: %v", err)
 	}
-	return strings.TrimSpace(string(raw)), nil
+	return out, nil
 }
 
 func (s *Service) putAPK(r *http.Request, user string) (any, error) {

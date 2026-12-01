@@ -1,12 +1,15 @@
 # emuctl
 
-Android emulators for people and AI agents. emuctl boots and supervises a set
-of emulators, hands them out through a FIFO lease queue, and exposes them over
+Android emulators and iOS simulators for people and AI agents. emuctl boots and
+supervises a set of emulators and simulators, hands them out through a FIFO lease queue, and exposes them over
 an HTTP API, a CLI and an [MCP](https://modelcontextprotocol.io) server.
 
 Use it on one laptop to give your coding agent an emulator it can install
 builds on, tap around in and screenshot. Or run it on a build box and share a
 pool of emulators with your team and CI.
+
+**iOS:** devices with `"platform": "ios"` are Xcode simulators on a macOS
+host (a macOS VM works). See [`docs/ios.md`](docs/ios.md).
 
 **Agents and LLMs:** start at [`llms.txt`](llms.txt) or
 [`docs/`](docs/README.md), which cover usage in short, task-focused pages.
@@ -84,6 +87,7 @@ anywhere. `emuctl run` also needs `adb` on PATH.
 | `emulator_unlock` | pass the lock screen and app credential prompts (fingerprint, else PIN) |
 | `emulator_finger` | touch the virtual fingerprint sensor |
 | `emulator_install` | install a local APK |
+| `emulator_maestro` | run Maestro flows on the server against the device, returns result and failure screenshot |
 | `emulator_reset` | reboot, optionally wiping data, waits until ready |
 | `emulator_release` | release the lease |
 | `emulator_logs` | tail of the emulator log |
@@ -106,6 +110,8 @@ from `EMUCTL_TOKEN`, the file in `EMUCTL_TOKEN_FILE`, or
 emuctl devices
 emuctl queue
 emuctl run -apk app.apk -- maestro test flows/     # queue, install, connect, run, release
+emuctl run -apk app.apk -maestro flows/            # same, but Maestro runs on the server (Android or iOS)
+emuctl maestro -out results/ LEASE flows/          # server-side Maestro on a lease you hold
 emuctl run -reset -device pixel-1 -- ./e2e.sh
 emuctl acquire -note "manual QA"                   # hold until Ctrl-C, prints lease JSON
 emuctl shell LEASE pm list packages
@@ -374,6 +380,7 @@ Bearer token auth (none in open mode), JSON.
 | GET | `/v1/leases/{id}/screenshot?source=host` | `image/png`; `source=host` captures the emulator display |
 | POST | `/v1/leases/{id}/unlock` | pass lock screen and app credential prompts |
 | POST | `/v1/leases/{id}/finger?id=1` | touch the fingerprint sensor |
+| POST | `/v1/leases/{id}/maestro` | run Maestro flows on the server ([docs/maestro.md](docs/maestro.md)) |
 | GET | `/v1/devices/{name}/logs` | emulator log tail |
 | POST | `/v1/devices/{name}/restart` | restart a device you hold or nobody holds |
 

@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"path/filepath"
@@ -14,18 +15,23 @@ import (
 
 	"github.com/trbutler4/emuctl/pkg/apkstore"
 	"github.com/trbutler4/emuctl/pkg/config"
+	dev "github.com/trbutler4/emuctl/pkg/device"
 	"github.com/trbutler4/emuctl/pkg/emulator"
 	"github.com/trbutler4/emuctl/pkg/lease"
+	"github.com/trbutler4/emuctl/pkg/maestro"
 	"github.com/trbutler4/emuctl/pkg/proxy"
+	"github.com/trbutler4/emuctl/pkg/simulator"
 )
 
 // DeviceStatus is reported per device by GET /v1/devices.
 type DeviceStatus struct {
-	Name     string    `json:"name"`
-	State    string    `json:"state"` // stopped | starting | booted | crashed | resetting
+	Name     string `json:"name"`
+	Platform string `json:"platform"` // android | ios
+	State    string `json:"state"`    // stopped | starting | booted | crashed | resetting
+	// Serial is the adb serial on Android and the simulator UDID on iOS.
 	Serial   string    `json:"serial"`
 	ADB      string    `json:"adb,omitempty"` // host:port for `adb connect`, when exposed
-	Profile  string    `json:"profile"`
+	Profile  string    `json:"profile"`       // AVD profile, or the iOS device type
 	Since    time.Time `json:"since"`
 	Restarts int       `json:"restarts"`
 	LastErr  string    `json:"last_error,omitempty"`
@@ -38,7 +44,8 @@ type DeviceStatus struct {
 }
 
 type device struct {
-	emu  *emulator.Emulator
+	name string
+	emu  devBackend
 	fwd  *proxy.Forwarder
 	mu   sync.Mutex
 	st   DeviceStatus
@@ -48,6 +55,18 @@ type device struct {
 	// ctl serializes start/halt/reset so two resets can never run two
 	// supervisors (and two emulators) for one device.
 	ctl sync.Mutex
+	// maestro allows one Maestro run at a time on the device.
+	maestroMu sync.Mutex
+}
+
+type devBackend = dev.Backend
+
+// newBackend builds the backend for a configured device.
+func newBackend(c *config.Config, name string) (devBackend, error) {
+	if c.Devices[name].Platform == config.PlatformIOS {
+		return simulator.New(c, name)
+	}
+	return emulator.New(c, name)
 }
 
 type Service struct {
@@ -64,6 +83,7 @@ type Service struct {
 	// Test hooks: replace adb install and the release/health adb operations.
 	installFn func(ctx context.Context, device, path string) (string, error)
 	opsFn     func(device string) deviceOps
+	maestroFn func(ctx context.Context, work, device string, flows io.Reader, req maestro.Request) (maestro.Result, error)
 }
 
 func New(c *config.Config, log *slog.Logger) (*Service, error) {
@@ -74,18 +94,24 @@ func New(c *config.Config, log *slog.Logger) (*Service, error) {
 	s.Leases.Hooks = lease.Hooks{Granted: s.onGrant, Ended: s.onEnd}
 	s.Leases.HoldOnEnd = true
 	for _, name := range c.Names() {
-		e, err := emulator.New(c, name)
+		e, err := newBackend(c, name)
 		if err != nil {
 			return nil, err
 		}
-		d := &device{emu: e, st: DeviceStatus{Name: name, State: "stopped", Serial: e.Serial(),
-			Profile: c.Devices[name].Profile, Since: time.Now()}}
-		if p := c.Devices[name].ExposePort; p != 0 {
-			d.st.ADB = net.JoinHostPort(c.Listen, strconv.Itoa(p))
-			d.fwd = &proxy.Forwarder{Listen: d.st.ADB, Target: fmt.Sprintf("127.0.0.1:%d", e.ADBPort()),
+		cd := c.Devices[name]
+		profile := cd.Profile
+		if cd.Platform == config.PlatformIOS {
+			profile = cd.DeviceType
+		}
+		d := &device{name: name, emu: e, st: DeviceStatus{Name: name, Platform: e.Platform(), State: "stopped",
+			Serial: e.Serial(), Profile: profile, Since: time.Now()}}
+		if em, ok := e.(*emulator.Emulator); ok && cd.ExposePort != 0 {
+			d.st.ADB = net.JoinHostPort(c.Listen, strconv.Itoa(cd.ExposePort))
+			d.fwd = &proxy.Forwarder{Listen: d.st.ADB, Target: fmt.Sprintf("127.0.0.1:%d", em.ADBPort()),
 				Log: log.With("device", name), Allow: s.allow(name)}
 		}
 		s.devs[name] = d
+		s.Leases.SetPlatform(name, e.Platform())
 		// Nothing is granted until the device has booted.
 		s.Leases.SetBusy(name, true)
 	}
@@ -192,37 +218,44 @@ func (s *Service) halt(d *device) {
 		cancel()
 		<-done
 	}
-	s.Leases.SetBusy(d.emu.Name, true)
+	s.Leases.SetBusy(d.name, true)
 	s.set(d, func(st *DeviceStatus) { st.State, st.Since = "stopped", time.Now() })
 }
 
 // reset restarts the emulator, wiping user data when wipe is set. The device
 // takes no new leases until it boots again.
 func (s *Service) reset(d *device, wipe bool) {
+	// Not ready from this moment: a client polling right after asking for a
+	// reset must not see the old boot as ready while it is being stopped.
+	s.Leases.SetBusy(d.name, true)
+	s.set(d, func(st *DeviceStatus) { st.State, st.Since = "resetting", time.Now() })
 	d.ctl.Lock()
 	defer d.ctl.Unlock()
 	s.halt(d)
 	d.mu.Lock()
 	d.wipe = wipe
 	d.mu.Unlock()
-	if wipe {
-		s.set(d, func(st *DeviceStatus) { st.State, st.APK = "resetting", "" })
-	}
+	s.set(d, func(st *DeviceStatus) {
+		st.State = "resetting"
+		if wipe {
+			st.APK = ""
+		}
+	})
 	s.start(d)
 }
 
 func (s *Service) supervise(ctx context.Context, d *device) {
-	log := s.Log.With("device", d.emu.Name)
+	log := s.Log.With("device", d.name)
 	backoff := 5 * time.Second
 	for ctx.Err() == nil {
 		started := time.Now()
 		err := s.runOnce(ctx, d, log)
-		s.Leases.SetBusy(d.emu.Name, true)
+		s.Leases.SetBusy(d.name, true)
 		if ctx.Err() != nil {
 			return
 		}
 		log.Warn("emulator exited", "err", err)
-		s.Metrics.exits.Inc(d.emu.Name)
+		s.Metrics.exits.Inc(d.name)
 		s.set(d, func(st *DeviceStatus) {
 			st.State, st.Since, st.Restarts = "crashed", time.Now(), st.Restarts+1
 			if err != nil {
@@ -245,36 +278,31 @@ func (s *Service) runOnce(ctx context.Context, d *device, log *slog.Logger) erro
 	if n, err := d.emu.ReapStale(ctx); err != nil {
 		return err
 	} else if n > 0 {
-		s.Metrics.reaped.Add(float64(n), d.emu.Name)
-		log.Warn("stopped emulator processes left running by an earlier emuctl", "count", n)
+		s.Metrics.reaped.Add(float64(n), d.name)
+		log.Warn("stopped devices left running by an earlier emuctl", "count", n)
 	}
 	if err := d.emu.Create(ctx); err != nil {
 		return err
 	}
-	cmd, logf, err := d.emu.Command(ctx)
+	d.mu.Lock()
+	wipe := d.wipe
+	d.wipe = false
+	d.mu.Unlock()
+	inst, err := d.emu.Start(ctx, wipe)
 	if err != nil {
 		return err
 	}
-	defer logf.Close()
-	d.mu.Lock()
-	if d.wipe {
-		cmd.Args = append(cmd.Args, "-wipe-data")
-		d.wipe = false
-	}
-	d.mu.Unlock()
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	log.Info("emulator started", "pid", cmd.Process.Pid, "serial", d.emu.Serial())
+	log.Info("device started", "platform", d.emu.Platform(), "pid", inst.PID(), "serial", d.emu.Serial())
 	started := time.Now()
 	s.set(d, func(st *DeviceStatus) {
 		if st.State != "resetting" {
 			st.State = "starting"
 		}
+		st.Serial = d.emu.Serial()
 		st.Since, st.LastErr = time.Now(), ""
 	})
 	exited := make(chan error, 1)
-	go func() { exited <- cmd.Wait() }()
+	go func() { exited <- inst.Wait() }()
 	bootCtx, cancel := context.WithTimeout(ctx, s.Cfg.BootTimeoutDuration())
 	defer cancel()
 	booted := make(chan error, 1)
@@ -287,16 +315,16 @@ func (s *Service) runOnce(ctx context.Context, d *device, log *slog.Logger) erro
 			booted = nil
 			if err != nil {
 				log.Error("boot timeout, killing", "err", err)
-				s.Metrics.boots.Inc(d.emu.Name, "timeout")
-				cmd.Process.Kill()
+				s.Metrics.boots.Inc(d.name, "timeout")
+				inst.Kill()
 				continue
 			}
 			log.Info("booted")
-			s.Metrics.boots.Inc(d.emu.Name, "ok")
-			s.Metrics.bootDuration.Observe(time.Since(started).Seconds(), d.emu.Name)
+			s.Metrics.boots.Inc(d.name, "ok")
+			s.Metrics.bootDuration.Observe(time.Since(started).Seconds(), d.name)
 			s.prepare(ctx, d, log)
 			s.set(d, func(st *DeviceStatus) { st.State, st.Since, st.Checked = "booted", time.Now(), time.Now() })
-			s.Leases.SetBusy(d.emu.Name, false)
+			s.Leases.SetBusy(d.name, false)
 		}
 	}
 }
