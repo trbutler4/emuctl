@@ -64,8 +64,9 @@ names `ios` and `android` are reserved.
 - `emuctl run` exports `EMUCTL_PLATFORM=ios` and `EMUCTL_SERIAL` /
   `EMUCTL_UDID` (the UDID on the server) instead of `ANDROID_SERIAL`.
 
-There is no adb-style port for iOS, so tap and type automation (Maestro,
-XCUITest) has to run on the server, against `EMUCTL_UDID`.
+There is no adb-style port for iOS, so tap and type automation has to run on
+the server. `emuctl run -maestro flows/` (or `emulator_maestro`) does that
+for Maestro, see [maestro.md](maestro.md).
 
 ## Between leases
 

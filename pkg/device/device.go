@@ -84,4 +84,7 @@ type Backend interface {
 	// Install installs the app at path (an APK on Android, a .tar.gz, .tar
 	// or .zip of a simulator .app on iOS) and returns tool output.
 	Install(ctx context.Context, path string) (string, error)
+	// MaestroTarget is how Maestro on the emuctl host reaches the device:
+	// its --device id and any environment it needs.
+	MaestroTarget() (deviceID string, env []string)
 }

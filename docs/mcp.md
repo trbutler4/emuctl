@@ -26,6 +26,7 @@ exits, so a crashed agent frees its device.
 | `emulator_unlock` | `lease_id` | Gets past the lock screen and app credential prompts (fingerprint, else the device PIN). |
 | `emulator_finger` | `lease_id`, `finger?` | Touch the fingerprint sensor (finger 1 is enrolled by emuctl). |
 | `emulator_install` | `lease_id`, `apk_path` | Installs a file from the MCP machine. |
+| `emulator_maestro` | `lease_id`, `flows_path`, optional `env`, `include_tags`, `exclude_tags`, `timeout_seconds`, `out_dir` | Runs Maestro flows on the server against the device; returns pass/fail, output and, on failure, the last screenshot. See [maestro.md](maestro.md). |
 | `emulator_reset` | `lease_id`, `wipe?` | Reboots (and wipes), waits until ready. |
 | `emulator_release` | `lease_id` | Always call when done. |
 | `emulator_logs` | `device` | Tail of the emulator log, for boot problems. |

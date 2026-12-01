@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -139,6 +140,9 @@ type Config struct {
 	// How long a cold boot may take before the emulator is killed and
 	// restarted. Default 6m.
 	BootTimeout string `json:"boot_timeout,omitempty"`
+	// Maestro CLI for POST /v1/leases/{id}/maestro. Default: "maestro" on
+	// PATH, else ~/.maestro/bin/maestro. Maestro needs Java 17+.
+	MaestroPath string `json:"maestro_path,omitempty"`
 	// Users and their API tokens. Each value is "sha256:<hex>" of the token.
 	// With no users, the API is open to anyone who can reach it, which is
 	// only allowed when api and listen are loopback addresses.
@@ -539,3 +543,24 @@ const Example = `{
   }
 }
 `
+
+// MaestroBin finds the Maestro CLI: maestro_path, else "maestro" on PATH,
+// else ~/.maestro/bin/maestro (where the installer puts it).
+func (c *Config) MaestroBin() (string, error) {
+	if c.MaestroPath != "" {
+		if _, err := os.Stat(c.MaestroPath); err != nil {
+			return "", fmt.Errorf("maestro_path: %w", err)
+		}
+		return c.MaestroPath, nil
+	}
+	if p, err := exec.LookPath("maestro"); err == nil {
+		return p, nil
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		p := filepath.Join(home, ".maestro", "bin", "maestro")
+		if _, err := os.Stat(p); err == nil {
+			return p, nil
+		}
+	}
+	return "", errors.New("maestro is not installed on the emuctl host (curl -fsSL https://get.maestro.mobile.dev | bash, or set maestro_path)")
+}

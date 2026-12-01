@@ -33,6 +33,7 @@ import (
 //	PUT    /v1/apks/{key}                    body: APK bytes; 409 if key exists
 //	POST   /v1/leases/{id}/reset?wipe=1      reboot the leased device, optionally wiping data
 //	POST   /v1/leases/{id}/shell {"command"} adb shell on Android; on iOS a simctl subcommand (launch, openurl, terminate, ...) on the leased simulator
+//	POST   /v1/leases/{id}/maestro           multipart: "request" JSON + "flows" .tar.gz; runs Maestro on the emuctl host, returns result and artifacts
 //	GET    /v1/leases/{id}/screenshot        PNG of the screen (?source=host: emulator framebuffer, shows secure windows)
 //	POST   /v1/leases/{id}/unlock            get past the lock screen and app credential prompts
 //	POST   /v1/leases/{id}/finger?id=1       touch the virtual fingerprint sensor
@@ -261,6 +262,13 @@ func (s *Service) Handler() http.Handler {
 		go s.reset(d, wipe)
 		s.Log.Info("reset requested", "lease", l.ID, "user", user, "device", l.Device, "wipe", wipe)
 		return s.view(r, l), nil
+	}))
+	mux.HandleFunc("POST /v1/leases/{id}/maestro", s.wrap(func(w http.ResponseWriter, r *http.Request, user string) (any, error) {
+		l, err := s.owned(r, user, true)
+		if err != nil {
+			return nil, err
+		}
+		return s.runMaestro(w, r, l)
 	}))
 	mux.HandleFunc("POST /v1/leases/{id}/shell", s.wrap(func(w http.ResponseWriter, r *http.Request, user string) (any, error) {
 		l, err := s.owned(r, user, true)

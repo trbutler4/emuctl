@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,9 +28,10 @@ Workflow:
      emulator_shell runs "adb shell" commands on Android (am start, pm list packages, input tap X Y, input text, uiautomator dump /dev/tty, getprop).
        On iOS it runs a simctl subcommand on your simulator instead: "launch com.example.app", "terminate com.example.app",
        "openurl myapp://path", "listapps", "privacy grant all com.example.app", "location set 37.33,-122.03", "ui appearance dark".
-       iOS has no tap or text input through emuctl: drive the UI with Maestro on the emuctl host, or deep links (openurl).
+       iOS has no tap or text input through emuctl: drive the UI with emulator_maestro, or deep links (openurl).
      emulator_screenshot returns the current screen as an image.
      emulator_install installs an APK (Android), or a .tar.gz/.zip of a simulator .app built for the iphonesimulator SDK (iOS).
+     emulator_maestro runs Maestro flows (a .yaml or folder) on the emuctl host against your device, Android or iOS, and returns the result.
    A black screen with only the status bar is usually a lock prompt: apps that lock with the device credential show a
    system prompt that adb screenshots blank. emulator_unlock gets past it (fingerprint, else the device PIN), and
    emulator_screenshot with source=host shows what is really on screen.
@@ -43,6 +46,13 @@ Do not run adb kill-server or connect to devices you do not hold. Boot problems:
 
 // image is a tool result sent as MCP image content.
 type image struct{ png []byte }
+
+// textImage is a tool result with text and an optional PNG.
+type textImage struct {
+	text string
+	png  []byte
+	err  bool
+}
 
 type rpcReq struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -148,6 +158,64 @@ func New(c *client.Client, version string) *Server {
 					}
 				}
 				return image{png}, nil
+			}},
+		{"emulator_maestro", "Run Maestro flows on your leased device. Maestro runs on the emuctl host next to the device (Android and iOS), so nothing is needed locally. Uploads flows_path (a flow .yaml or a folder of flows, under 64 MB), waits for the run, and returns pass/fail, Maestro's output and, on failure, the last screenshot. Pass out_dir to save the JUnit report, screenshots and logs.",
+			obj(map[string]any{"lease_id": str("lease id"), "flows_path": str("local flow file or folder"),
+				"env":          map[string]any{"type": "object", "description": "variables for the flows (-e KEY=VALUE)", "additionalProperties": map[string]any{"type": "string"}},
+				"include_tags": str("comma-separated tags to run"), "exclude_tags": str("comma-separated tags to skip"),
+				"timeout_seconds": num("run timeout, default 900, max 7200"), "out_dir": str("optional local folder for the report and screenshots")},
+				"lease_id", "flows_path"),
+			func(ctx context.Context, a map[string]any) (any, error) {
+				tarball, flow, err := client.TarFlows(sarg(a, "flows_path"))
+				if err != nil {
+					return nil, err
+				}
+				req := client.MaestroRequest{Env: map[string]string{}}
+				if flow != "." {
+					req.Flows = []string{flow}
+				}
+				if env, ok := a["env"].(map[string]any); ok {
+					for k, v := range env {
+						req.Env[k] = fmt.Sprint(v)
+					}
+				}
+				if v := sarg(a, "include_tags"); v != "" {
+					req.IncludeTags = strings.Split(v, ",")
+				}
+				if v := sarg(a, "exclude_tags"); v != "" {
+					req.ExcludeTags = strings.Split(v, ",")
+				}
+				if v, ok := a["timeout_seconds"].(float64); ok {
+					req.TimeoutSeconds = int(v)
+				}
+				res, err := s.C.Maestro(ctx, sarg(a, "lease_id"), tarball, req)
+				if err != nil {
+					return nil, err
+				}
+				if d := sarg(a, "out_dir"); d != "" && len(res.Artifacts) > 0 {
+					if err := os.MkdirAll(d, 0o755); err != nil {
+						return nil, err
+					}
+					if err := os.WriteFile(filepath.Join(d, "maestro-artifacts.zip"), res.Artifacts, 0o644); err != nil {
+						return nil, err
+					}
+				}
+				status := "PASSED"
+				switch {
+				case res.TimedOut:
+					status = "TIMED OUT"
+				case !res.Passed:
+					status = fmt.Sprintf("FAILED (exit %d)", res.ExitCode)
+				}
+				out := res.Output
+				if len(out) > 20000 {
+					out = "..." + out[len(out)-20000:]
+				}
+				ti := textImage{text: fmt.Sprintf("maestro %s in %.0fs\n\n%s", status, res.Seconds, out), err: !res.Passed}
+				if !res.Passed {
+					ti.png = res.LastScreenshot
+				}
+				return ti, nil
 			}},
 		{"emulator_unlock", "Get your leased device past the lock screen and any app credential prompt (system 'Unlock ...' / BiometricPrompt): touches the enrolled fingerprint, else enters the device PIN. Safe to call when nothing is locked.",
 			obj(map[string]any{"lease_id": str("lease id")}, "lease_id"),
@@ -357,6 +425,15 @@ func (s *Server) handle(ctx context.Context, req rpcReq) {
 			if img, ok := v.(image); ok && err == nil {
 				s.send(rpcResp{ID: req.ID, Result: map[string]any{"content": []map[string]any{{
 					"type": "image", "mimeType": "image/png", "data": base64.StdEncoding.EncodeToString(img.png)}}}})
+				return
+			}
+			if ti, ok := v.(textImage); ok && err == nil {
+				content := []map[string]any{{"type": "text", "text": ti.text}}
+				if len(ti.png) > 0 {
+					content = append(content, map[string]any{"type": "image", "mimeType": "image/png",
+						"data": base64.StdEncoding.EncodeToString(ti.png)})
+				}
+				s.send(rpcResp{ID: req.ID, Result: map[string]any{"content": content, "isError": ti.err}})
 				return
 			}
 			text, isErr := "", false

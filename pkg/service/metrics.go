@@ -37,6 +37,7 @@ type Metrics struct {
 	installs        *metrics.Counter   // device, source (store|upload), result (installed|skipped|failed)
 	installDuration *metrics.Histogram // device, source
 	apkUploads      *metrics.Counter   // result (stored|exists|rejected)
+	maestroRuns     *metrics.Counter   // device, result (passed|failed)
 
 	http         *metrics.Counter   // route, code
 	httpDuration *metrics.Histogram // route
@@ -60,6 +61,7 @@ func newMetrics(s *Service) *Metrics {
 	m.installs = r.Counter("emuctl_apk_installs_total", "APK installs, by source and result.", "device", "source", "result")
 	m.installDuration = r.Histogram("emuctl_apk_install_seconds", "adb install duration.", metrics.SlowBuckets, "device", "source")
 	m.apkUploads = r.Counter("emuctl_apk_uploads_total", "APK store uploads, by result.", "result")
+	m.maestroRuns = r.Counter("emuctl_maestro_runs_total", "Maestro runs on the emuctl host, by result.", "device", "result")
 	m.http = r.Counter("emuctl_http_requests_total", "API requests, by route pattern and status code.", "route", "code")
 	m.httpDuration = r.Histogram("emuctl_http_request_seconds", "API request duration, by route pattern. Long polls included.", metrics.FastBuckets, "route")
 

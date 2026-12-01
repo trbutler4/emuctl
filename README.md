@@ -87,6 +87,7 @@ anywhere. `emuctl run` also needs `adb` on PATH.
 | `emulator_unlock` | pass the lock screen and app credential prompts (fingerprint, else PIN) |
 | `emulator_finger` | touch the virtual fingerprint sensor |
 | `emulator_install` | install a local APK |
+| `emulator_maestro` | run Maestro flows on the server against the device, returns result and failure screenshot |
 | `emulator_reset` | reboot, optionally wiping data, waits until ready |
 | `emulator_release` | release the lease |
 | `emulator_logs` | tail of the emulator log |
@@ -109,6 +110,8 @@ from `EMUCTL_TOKEN`, the file in `EMUCTL_TOKEN_FILE`, or
 emuctl devices
 emuctl queue
 emuctl run -apk app.apk -- maestro test flows/     # queue, install, connect, run, release
+emuctl run -apk app.apk -maestro flows/            # same, but Maestro runs on the server (Android or iOS)
+emuctl maestro -out results/ LEASE flows/          # server-side Maestro on a lease you hold
 emuctl run -reset -device pixel-1 -- ./e2e.sh
 emuctl acquire -note "manual QA"                   # hold until Ctrl-C, prints lease JSON
 emuctl shell LEASE pm list packages
@@ -377,6 +380,7 @@ Bearer token auth (none in open mode), JSON.
 | GET | `/v1/leases/{id}/screenshot?source=host` | `image/png`; `source=host` captures the emulator display |
 | POST | `/v1/leases/{id}/unlock` | pass lock screen and app credential prompts |
 | POST | `/v1/leases/{id}/finger?id=1` | touch the fingerprint sensor |
+| POST | `/v1/leases/{id}/maestro` | run Maestro flows on the server ([docs/maestro.md](docs/maestro.md)) |
 | GET | `/v1/devices/{name}/logs` | emulator log tail |
 | POST | `/v1/devices/{name}/restart` | restart a device you hold or nobody holds |
 

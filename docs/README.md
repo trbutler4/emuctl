@@ -16,7 +16,9 @@ Read in this order:
    modes, health checks, metrics.
 7. [ios.md](ios.md): iOS simulators: config, installing a .app, shell,
    what differs from Android.
-8. [troubleshooting.md](troubleshooting.md): symptom → cause → fix.
+8. [maestro.md](maestro.md): running Maestro flows on the server, for
+   Android and iOS, with nothing installed locally.
+9. [troubleshooting.md](troubleshooting.md): symptom → cause → fix.
 
 ## Rules that matter
 

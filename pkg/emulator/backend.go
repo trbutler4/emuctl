@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/trbutler4/emuctl/pkg/device"
@@ -59,4 +61,16 @@ func (e *Emulator) Install(ctx context.Context, path string) (string, error) {
 		return "", fmt.Errorf("adb install failed: %v %s", err, strings.TrimSpace(string(raw)))
 	}
 	return strings.TrimSpace(string(raw)), nil
+}
+
+// MaestroTarget points Maestro at this emulator through its private adb
+// server, so it never touches the user's default adb server.
+func (e *Emulator) MaestroTarget() (string, []string) {
+	tools := filepath.Join(e.Cfg.SDK, "platform-tools")
+	return fmt.Sprintf("127.0.0.1:%d", e.ADBPort()), []string{
+		"ANDROID_ADB_SERVER_PORT=" + strconv.Itoa(e.privateServerPort()),
+		"ANDROID_SDK_ROOT=" + e.Cfg.SDK,
+		"ANDROID_HOME=" + e.Cfg.SDK,
+		"PATH=" + tools + string(os.PathListSeparator) + os.Getenv("PATH"),
+	}
 }
